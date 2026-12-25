@@ -216,6 +216,13 @@ pub const EditorView = struct {
 
     /// Ensure the cursor is visible within the viewport, adjusting viewport.y and viewport.x if needed
     /// cursor_line: The virtual line index where the cursor is located
+    /// Columns kept between the cursor and the edges when text scrolls sideways.
+    pub fn marginColumns(self: *const EditorView, viewport_width: u32) u32 {
+        const raw_margin_cols = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(viewport_width)) * self.scroll_margin)));
+        const max_margin_cols = if (viewport_width > 1) (viewport_width - 1) / 2 else 0;
+        return @min(raw_margin_cols, max_margin_cols);
+    }
+
     pub fn ensureCursorVisible(self: *EditorView, cursor_line: u32) void {
         const vp = self.text_buffer_view.getViewport() orelse return;
 
@@ -227,9 +234,7 @@ pub const EditorView = struct {
         const max_margin_lines = if (viewport_height > 1) (viewport_height - 1) / 2 else 0;
         const margin_lines = @min(raw_margin_lines, max_margin_lines);
 
-        const raw_margin_cols = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(viewport_width)) * self.scroll_margin)));
-        const max_margin_cols = if (viewport_width > 1) (viewport_width - 1) / 2 else 0;
-        const margin_cols = @min(raw_margin_cols, max_margin_cols);
+        const margin_cols = self.marginColumns(viewport_width);
 
         const total_lines = self.text_buffer_view.getVirtualLineCount();
         const max_offset_y = if (total_lines > viewport_height) total_lines - viewport_height else 0;

@@ -1,7 +1,7 @@
 // Generated from packages/native/include/opentui.h and scripts/native-abi-pointers.ts.
 // Run `bun run generate:abi` in packages/core. Do not edit.
 // Inspect audit input: bun scripts/native-abi.ts --audit
-// ABI audit SHA-256: e239383dd2acd60063a080fbdf98ba77e9b07478208d4c782d13e764edd39d05
+// ABI audit SHA-256: 9728a67603b65cf579390c34850eeab7185b4b8a19ae77060e251633227b6701
 
 export const OT_CONTEXT_ABI_VERSION = 2
 export const OT_OK = 0
@@ -621,6 +621,7 @@ export const OT_TERMINAL_REPLY_SENTINEL = 16
 export const OT_TERMINAL_SYNC_ALWAYS = 32
 export const OT_TERMINAL_SYNC_NEVER = 64
 export const OT_TERMINAL_HOST_MULTIPLEXER = 128
+export const OT_TERMINAL_LOCAL_ECHO = 256
 export const OT_KITTY_KEYBOARD_DISAMBIGUATE = 1
 export const OT_KITTY_KEYBOARD_EVENT_TYPES = 2
 export const OT_KITTY_KEYBOARD_ALTERNATE_KEYS = 4
@@ -640,6 +641,7 @@ export const OT_CONTROL_PALETTE_QUERY = 10
 export const OT_CONTROL_PROGRAM_STATUS = 11
 export const OT_CONTROL_END_REPLY_SENTINEL = 12
 export const OT_CONTROL_PROGRAM_RESUME = 13
+export const OT_CONTROL_LOCAL_ECHO = 14
 export const OT_CURSOR_POSITION = 1
 export const OT_CURSOR_STYLE = 2
 export const OT_CURSOR_BLINKING = 4
@@ -673,7 +675,16 @@ export const OT_CAP_OSC52 = 8192
 export const OT_CAP_NOTIFICATIONS = 16384
 export const OT_CAP_EXPLICIT_CURSOR_POSITIONING = 32768
 export const OT_CAP_REMOTE = 65536
+export const OT_LOCAL_ECHO_ENABLED = 1
+export const OT_LOCAL_ECHO_HAS_MAX_INSERT = 2
+export const OT_LOCAL_ECHO_OP_INSERT = 1
+export const OT_LOCAL_ECHO_OP_BACKSPACE = 2
+export const OT_LOCAL_ECHO_OP_DELETE = 4
+export const OT_LOCAL_ECHO_OP_MOVE = 8
+export const OT_LOCAL_ECHO_OP_HOME_END = 16
+export const OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX = 256
 export const OT_CAP_PROGRAM_STATUS = 131072
+export const OT_CAP_LOCAL_ECHO = 262144
 export const OT_TERMINAL_UNINITIALIZED = 0
 export const OT_TERMINAL_SETTING_UP = 1
 export const OT_TERMINAL_ACTIVE = 2
@@ -2316,6 +2327,16 @@ export const nativeLayouts = {
       reserved: { offset: 28, size: 4, alignment: 4, type: "u32" },
     },
   },
+  ot_session_local_echo_state: {
+    size: 16,
+    alignment: 4,
+    fields: {
+      flags: { offset: 0, size: 4, alignment: 4, type: "u32" },
+      ops: { offset: 4, size: 4, alignment: 4, type: "u32" },
+      max_insert_units: { offset: 8, size: 4, alignment: 4, type: "u32" },
+      excluded_len: { offset: 12, size: 4, alignment: 4, type: "u32" },
+    },
+  },
   ot_session_capabilities: {
     size: 144,
     alignment: 4,
@@ -3200,6 +3221,7 @@ export const nativeConstants = {
   OT_TERMINAL_SYNC_ALWAYS: 32,
   OT_TERMINAL_SYNC_NEVER: 64,
   OT_TERMINAL_HOST_MULTIPLEXER: 128,
+  OT_TERMINAL_LOCAL_ECHO: 256,
   OT_KITTY_KEYBOARD_DISAMBIGUATE: 1,
   OT_KITTY_KEYBOARD_EVENT_TYPES: 2,
   OT_KITTY_KEYBOARD_ALTERNATE_KEYS: 4,
@@ -3219,6 +3241,7 @@ export const nativeConstants = {
   OT_CONTROL_PROGRAM_STATUS: 11,
   OT_CONTROL_END_REPLY_SENTINEL: 12,
   OT_CONTROL_PROGRAM_RESUME: 13,
+  OT_CONTROL_LOCAL_ECHO: 14,
   OT_CURSOR_POSITION: 1,
   OT_CURSOR_STYLE: 2,
   OT_CURSOR_BLINKING: 4,
@@ -3252,7 +3275,16 @@ export const nativeConstants = {
   OT_CAP_NOTIFICATIONS: 16384,
   OT_CAP_EXPLICIT_CURSOR_POSITIONING: 32768,
   OT_CAP_REMOTE: 65536,
+  OT_LOCAL_ECHO_ENABLED: 1,
+  OT_LOCAL_ECHO_HAS_MAX_INSERT: 2,
+  OT_LOCAL_ECHO_OP_INSERT: 1,
+  OT_LOCAL_ECHO_OP_BACKSPACE: 2,
+  OT_LOCAL_ECHO_OP_DELETE: 4,
+  OT_LOCAL_ECHO_OP_MOVE: 8,
+  OT_LOCAL_ECHO_OP_HOME_END: 16,
+  OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX: 256,
   OT_CAP_PROGRAM_STATUS: 131072,
+  OT_CAP_LOCAL_ECHO: 262144,
   OT_TERMINAL_UNINITIALIZED: 0,
   OT_TERMINAL_SETTING_UP: 1,
   OT_TERMINAL_ACTIVE: 2,

@@ -356,6 +356,8 @@ pub const ANSI = struct {
     pub const kittyGraphicsQuery = "\x1b_Gi=31337,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
     pub const notificationQueries = "\x1b]99;i=opentui-notifications:p=?;\x1b\\\x1b]1337;Capabilities\x1b\\";
     pub const programStatusQuery = "\x1b]7501;?\x1b\\";
+    pub const localEchoQuery = "\x1b]7600;?\x1b\\";
+    pub const localEchoOff = "\x1b]7600;-\x1b\\";
 
     pub const capabilityQueriesBase = decrqmSgrPixels ++
         decrqmUnicode ++

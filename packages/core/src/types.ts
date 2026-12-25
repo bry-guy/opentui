@@ -141,6 +141,8 @@ export interface TerminalCapabilities {
   remote: boolean
   /** The terminal answered the OSC 7501 program status query. */
   program_status: boolean
+  /** The terminal answered the OSC 7600 local echo hints query with version 1. */
+  local_echo: boolean
   multiplexer: TerminalMultiplexer
   image_protocol?: ImageRenderProtocol
   terminal: TerminalInfo

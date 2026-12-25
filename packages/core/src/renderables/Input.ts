@@ -1,6 +1,7 @@
 import type { RenderContext } from "../types.js"
 import {
   TextareaRenderable,
+  type LocalEchoPolicy,
   type TextareaOptions,
   type TextareaAction,
   type KeyBinding as TextareaKeyBinding,
@@ -291,5 +292,12 @@ export class InputRenderable extends TextareaRenderable {
 
   public override set initialValue(value: string) {
     void 0
+  }
+
+  /** @internal Local echo hint policy, capped to remaining UTF-16 length. */
+  public override _getLocalEchoPolicy(): LocalEchoPolicy | null {
+    const policy = super._getLocalEchoPolicy()
+    if (!policy) return null
+    return { ...policy, maxInsertUnits: Math.max(0, this._maxLength - this.plainText.length) }
   }
 }

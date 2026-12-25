@@ -155,6 +155,7 @@ pub const TerminalOptions = struct {
     reply_sentinel: bool = false,
     synchronized_output: terminal.SynchronizedOutput = .auto,
     host_multiplexer: bool = false,
+    local_echo: bool = false,
 };
 
 pub const TerminalPhase = enum(u8) {
@@ -246,6 +247,8 @@ pub const Control = union(enum) {
     program_status: ProgramStatus,
     /// Validated against OSC 7577 rev 0.6 and its limits; never multiplexer-wrapped.
     program_resume: ProgramResume,
+    /// Local echo hint policy; updates state without writing output.
+    local_echo: renderer.LocalEchoState,
 };
 
 pub const InputFeed = struct {
@@ -727,6 +730,9 @@ pub const Session = struct {
         value.terminal.explicit_width_probed = options.use_alternate_screen and value.height >= 3;
         value.terminal.synchronized_output = options.synchronized_output;
         value.terminal.multiplexer_on_host = options.host_multiplexer;
+        value.terminal.state.local_echo_enabled = options.local_echo;
+        value.terminal.caps.local_echo = false;
+        value.terminal.state.local_echo_hint_live = false;
         value.terminal.opts.kitty_keyboard_flags = options.kitty_keyboard_flags;
         self.lifecycle = .{
             .phase = .setting_up,
@@ -795,6 +801,10 @@ pub const Session = struct {
             value.terminal.setCursorStyle(options.style orelse current.style, options.blinking orelse current.blinking);
             if (options.color) |color| value.terminal.setCursorColor(color);
             if (options.cursor) |cursor| value.terminal.setMousePointerStyle(cursor);
+            return;
+        }
+        if (command == .local_echo) {
+            value.local_echo_state = command.local_echo;
             return;
         }
         if (command == .end_reply_sentinel) {
@@ -1291,7 +1301,7 @@ pub const Session = struct {
                 if (query.sentinel) try writer.writeAll(ansi.ANSI.primaryDeviceAttrs);
             },
             .reset_background => try writer.writeAll(ansi.ANSI.resetTerminalBgColor),
-            .cursor, .end_reply_sentinel => unreachable,
+            .cursor, .end_reply_sentinel, .local_echo => unreachable,
             .program_status => |status| writeProgramStatus(writer, status),
             .program_resume => |report| writeProgramResume(writer, report),
         }
@@ -1360,6 +1370,11 @@ pub const Session = struct {
                 try candidate.setMouseMode(writer, progress.mouse, progress.mouse_movement);
                 // Terminals answer in order: the DA1 reply follows every other reply of the setup.
                 if (progress.phase == .setting_up and candidate.reply_sentinel) try writer.writeAll(ansi.ANSI.primaryDeviceAttrs);
+                if (progress.phase == .resuming and candidate.state.local_echo_enabled) {
+                    candidate.caps.local_echo = false;
+                    candidate.state.local_echo_hint_live = false;
+                    try writer.writeAll(ansi.ANSI.localEchoQuery);
+                }
                 progress.screen_claimed = true;
                 progress.step = .activate;
             },
@@ -1372,6 +1387,11 @@ pub const Session = struct {
             },
             .reset_input => {
                 if (progress.dropped) try writer.writeAll(ansi.ANSI.syncReset);
+                if (candidate.state.local_echo_hint_live) try writer.writeAll(ansi.ANSI.localEchoOff);
+                candidate.caps.local_echo = false;
+                candidate.state.local_echo_hint_live = false;
+                value.last_local_echo_hint_len = 0;
+                value.local_echo_state = .{};
                 try candidate.resetInputModes(writer);
                 progress.step = .reset_output;
                 if (candidate.state.alt_screen) {
@@ -1825,7 +1845,8 @@ fn validateCapabilityString(kind: u8, payload: []const u8) Error!void {
         ']' => {
             if (!std.mem.startsWith(u8, payload, "99;") and
                 !std.mem.startsWith(u8, payload, "1337;Capabilities=") and
-                !std.mem.startsWith(u8, payload, "7501;")) return error.InvalidOptions;
+                !std.mem.startsWith(u8, payload, "7501;") and
+                !std.mem.startsWith(u8, payload, "7600;")) return error.InvalidOptions;
         },
         '_' => {
             if (!std.mem.startsWith(u8, payload, "G")) return error.InvalidOptions;

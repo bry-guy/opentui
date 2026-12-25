@@ -10,14 +10,14 @@ const model = @import("model.zig");
 const cap_names = [_][]const u8{
     "kitty_keyboard", "kitty_graphics",              "rgb",            "ansi256",        "sgr_pixels",      "color_scheme_updates", "explicit_width",
     "scaled_text",    "sixel",                       "focus_tracking", "sync",           "bracketed_paste", "hyperlinks",           "osc52",
-    "notifications",  "explicit_cursor_positioning", "remote",         "program_status",
+    "notifications",  "explicit_cursor_positioning", "remote",         "program_status", "local_echo",
 };
 const width_names = [_][]const u8{ "wcwidth", "unicode", "no_zwj", "unicode_wide" };
 const multiplexer_names = [_][]const u8{ "none", "tmux", "zellij", "screen", "unknown" };
 const osc52_names = [_][]const u8{ "unknown", "supported", "unsupported" };
 
 comptime {
-    std.debug.assert(ot.OT_CAP_KITTY_KEYBOARD == 1 and ot.OT_CAP_SIXEL == 1 << 8 and ot.OT_CAP_PROGRAM_STATUS == 1 << (cap_names.len - 1));
+    std.debug.assert(ot.OT_CAP_KITTY_KEYBOARD == 1 and ot.OT_CAP_SIXEL == 1 << 8 and ot.OT_CAP_LOCAL_ECHO == 1 << (cap_names.len - 1));
 }
 
 /// Keys a user types between replies; none begins a reply.

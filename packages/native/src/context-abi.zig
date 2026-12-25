@@ -1233,7 +1233,7 @@ pub fn ot_session_setup_terminal(
     const sync_flags: u32 = c.OT_TERMINAL_SYNC_ALWAYS | c.OT_TERMINAL_SYNC_NEVER;
     const known_flags: u32 = c.OT_TERMINAL_ALTERNATE_SCREEN | c.OT_TERMINAL_MOUSE |
         c.OT_TERMINAL_MOUSE_MOVEMENT | c.OT_TERMINAL_CLEAR_ON_CLOSE | c.OT_TERMINAL_REPLY_SENTINEL | sync_flags |
-        c.OT_TERMINAL_HOST_MULTIPLEXER;
+        c.OT_TERMINAL_HOST_MULTIPLEXER | c.OT_TERMINAL_LOCAL_ECHO;
     if (options.flags & ~known_flags != 0 or options.kitty_keyboard_flags & ~@as(u32, c.OT_KITTY_KEYBOARD_ALL) != 0) {
         return sessionError(owner, error.InvalidOptions);
     }
@@ -1244,6 +1244,7 @@ pub fn ot_session_setup_terminal(
         .clear_on_close = options.flags & c.OT_TERMINAL_CLEAR_ON_CLOSE != 0,
         .reply_sentinel = options.flags & c.OT_TERMINAL_REPLY_SENTINEL != 0,
         .host_multiplexer = options.flags & c.OT_TERMINAL_HOST_MULTIPLEXER != 0,
+        .local_echo = options.flags & c.OT_TERMINAL_LOCAL_ECHO != 0,
         .synchronized_output = switch (options.flags & sync_flags) {
             0 => .auto,
             c.OT_TERMINAL_SYNC_ALWAYS => .always,
@@ -1369,7 +1370,7 @@ pub fn ot_session_control(
     if (options.abi_version != c.OT_CONTEXT_ABI_VERSION) return sessionError(owner, error.UnsupportedVersion);
     if (options.reserved != 0 or (byte_count != 0 and bytes_ptr == null)) return sessionError(owner, error.InvalidOptions);
     const payload = options.kind == c.OT_CONTROL_CAPABILITY_RESPONSE or options.kind == c.OT_CONTROL_TITLE or options.kind == c.OT_CONTROL_CURSOR or options.kind == c.OT_CONTROL_PALETTE_QUERY or
-        options.kind == c.OT_CONTROL_PROGRAM_STATUS or options.kind == c.OT_CONTROL_PROGRAM_RESUME;
+        options.kind == c.OT_CONTROL_PROGRAM_STATUS or options.kind == c.OT_CONTROL_PROGRAM_RESUME or options.kind == c.OT_CONTROL_LOCAL_ECHO;
     const argument_max: u32 = switch (options.kind) {
         c.OT_CONTROL_MOUSE => @backingInt(@import("session.zig").MouseMode.motion),
         c.OT_CONTROL_KITTY_KEYBOARD_FLAGS => c.OT_KITTY_KEYBOARD_ALL,
@@ -1390,6 +1391,31 @@ pub fn ot_session_control(
         c.OT_CONTROL_QUERY_THEME_COLORS => .{ .query_theme_colors = options.argument != 0 },
         c.OT_CONTROL_RESET_BACKGROUND => .reset_background,
         c.OT_CONTROL_END_REPLY_SENTINEL => .end_reply_sentinel,
+        c.OT_CONTROL_LOCAL_ECHO => blk: {
+            const header_len = @sizeOf(c.ot_session_local_echo_state);
+            if (bytes.len < header_len) return sessionError(owner, error.InvalidOptions);
+            var update: c.ot_session_local_echo_state = undefined;
+            @memcpy(std.mem.asBytes(&update), bytes[0..header_len]);
+            const known = c.OT_LOCAL_ECHO_ENABLED | c.OT_LOCAL_ECHO_HAS_MAX_INSERT;
+            const known_ops = c.OT_LOCAL_ECHO_OP_INSERT | c.OT_LOCAL_ECHO_OP_BACKSPACE |
+                c.OT_LOCAL_ECHO_OP_DELETE | c.OT_LOCAL_ECHO_OP_MOVE | c.OT_LOCAL_ECHO_OP_HOME_END;
+            const text = bytes[header_len..];
+            if (update.flags & ~known != 0 or update.ops & ~known_ops != 0 or
+                update.excluded_len != text.len or update.excluded_len > c.OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX)
+            {
+                return sessionError(owner, error.InvalidOptions);
+            }
+            if (text.len > 0 and !std.unicode.utf8ValidateSlice(text)) return sessionError(owner, error.InvalidOptions);
+            var state: @import("renderer.zig").LocalEchoState = .{
+                .enabled = update.flags & c.OT_LOCAL_ECHO_ENABLED != 0,
+                .has_max_insert = update.flags & c.OT_LOCAL_ECHO_HAS_MAX_INSERT != 0,
+                .ops = update.ops,
+                .max_insert_units = update.max_insert_units,
+                .excluded_len = update.excluded_len,
+            };
+            if (text.len > 0) @memcpy(state.excluded[0..text.len], text);
+            break :blk .{ .local_echo = state };
+        },
         c.OT_CONTROL_PALETTE_QUERY => .{ .palette_query = .{ .bytes = bytes, .sentinel = options.argument != 0 } },
         c.OT_CONTROL_CURSOR => blk: {
             if (bytes.len != @sizeOf(c.ot_session_cursor_update)) return sessionError(owner, error.InvalidOptions);
@@ -1567,6 +1593,7 @@ pub fn ot_session_get_capabilities(
         .{ "explicit_cursor_positioning", c.OT_CAP_EXPLICIT_CURSOR_POSITIONING },
         .{ "remote", c.OT_CAP_REMOTE },
         .{ "program_status", c.OT_CAP_PROGRAM_STATUS },
+        .{ "local_echo", c.OT_CAP_LOCAL_ECHO },
     }) |field| {
         if (@field(caps, field[0])) result.flags |= field[1];
     }
@@ -3558,7 +3585,7 @@ test "Context ABI Session control decodes kinds arguments and cursor records bef
         .{ .kind = c.OT_CONTROL_TITLE, .bytes = "t", .reserved = 1 },
         .{ .kind = c.OT_CONTROL_TITLE, .null_bytes = true },
         .{ .kind = 0 },
-        .{ .kind = c.OT_CONTROL_PROGRAM_RESUME + 1 },
+        .{ .kind = c.OT_CONTROL_LOCAL_ECHO + 1 },
         // The sentinel end, like the cursor, applies in any open phase and takes no argument.
         .{ .kind = c.OT_CONTROL_END_REPLY_SENTINEL, .argument = 1 },
         .{ .kind = c.OT_CONTROL_END_REPLY_SENTINEL, .bytes = "x" },
@@ -3754,7 +3781,7 @@ test "Context ABI Session setup and capability records validate before changing 
         try std.testing.expect(seen & capabilities.flags == 0);
         seen |= capabilities.flags;
     }
-    try std.testing.expectEqual(@as(u32, 18), @popCount(seen));
+    try std.testing.expectEqual(@as(u32, 19), @popCount(seen));
     cli.terminal.processCapabilityResponse("\x1bP>|kitty(0.40.1)\x1b\\");
     try std.testing.expectEqual(c.OT_OK, ot_session_get_capabilities(context, &id, &capabilities));
     try std.testing.expectEqualStrings("kitty", capabilities.term_name[0..capabilities.term_name_len]);
@@ -3777,7 +3804,7 @@ test "Context ABI Session setup and capability records validate before changing 
     var invalid: [5]c.ot_session_terminal_options = @splat(valid);
     invalid[0].struct_size += 1;
     invalid[1].abi_version += 1;
-    invalid[2].flags |= c.OT_TERMINAL_HOST_MULTIPLEXER << 1;
+    invalid[2].flags |= c.OT_TERMINAL_LOCAL_ECHO << 1;
     invalid[3].kitty_keyboard_flags = 32;
     invalid[4].flags |= c.OT_TERMINAL_SYNC_ALWAYS | c.OT_TERMINAL_SYNC_NEVER;
     try std.testing.expectEqual(c.OT_INVALID_ARGUMENT, ot_session_setup_terminal(context, &id, null));

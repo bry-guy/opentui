@@ -2231,3 +2231,23 @@ test "resetInputModes - skips mouse disable when mouse was never enabled" {
     try testing.expect(std.mem.find(u8, output, ansi.ANSI.disableMouseTracking) == null);
     try testing.expect(std.mem.find(u8, output, ansi.ANSI.disableSGRMouseMode) == null);
 }
+
+test "parseLocalEchoReply accepts only v=1 when enabled" {
+    var disabled = Terminal.init(.{});
+    disabled.processCapabilityResponse("\x1b]7600;v=1\x1b\\");
+    try testing.expect(!disabled.caps.local_echo);
+
+    var term = Terminal.init(.{});
+    term.state.local_echo_enabled = true;
+    for ([_][]const u8{
+        "\x1b]7600;v=2\x1b\\",
+        "\x1b]7600;v=0\x1b\\",
+        "\x1b]7600;foo=bar\x1b\\",
+    }) |bad| {
+        term.processCapabilityResponse(bad);
+        try testing.expect(!term.caps.local_echo);
+    }
+
+    term.processCapabilityResponse("\x1b]7600;v=1:extra=ok_1+2/3=\x07");
+    try testing.expect(term.caps.local_echo);
+}

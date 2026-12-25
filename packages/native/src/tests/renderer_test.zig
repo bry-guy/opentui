@@ -5096,3 +5096,57 @@ test "renderer resize reports allocation and dimension failures without committi
     try std.testing.expectEqual(@as(u32, 4), target.width);
     try std.testing.expectEqual(@as(u32, 1), target.height);
 }
+
+test "renderer local echo hints respect reply, wide boundaries, caps, and off transitions" {
+    var pools = TestPools.init(std.testing.allocator);
+    defer pools.deinit();
+
+    var test_renderer = try TestRenderer.create(std.testing.allocator, 12, 2, &pools.graphemes, &pools.links);
+    defer test_renderer.deinit();
+
+    const r = test_renderer.renderer;
+    r.terminal.state.local_echo_enabled = true;
+    r.terminal.setCursorPosition(3, 1, true);
+    r.local_echo_state = .{
+        .enabled = true,
+        .ops = 1 | 2 | 4 | 8 | 16,
+    };
+    r.local_echo_editor = .{
+        .cursor_x = 2,
+        .cursor_y = 0,
+        .field_left = 0,
+        .field_right = 10,
+        .b_max = 2,
+        .a_max = 4,
+        .allow_home_end = true,
+        .fg = ansi.rgbColor(255, 255, 255, 255),
+        .bg = ansi.rgbColor(0, 0, 0, 255),
+        .attributes = 0,
+    };
+
+    // Silent before terminal replies v=1.
+    try std.testing.expectEqual(renderer.RenderStatus.rendered, test_renderer.render(true));
+    try std.testing.expect(std.mem.find(u8, test_renderer.memory.lastWrite(), "\x1b]7600;") == null);
+
+    // Wide char straddling boundary shrinks b/a cleanly.
+    r.terminal.caps.local_echo = true;
+    try r.getNextBuffer().drawText("界", 0, 0, ansi.rgbColor(255, 255, 255, 255), null, 0);
+    try r.getNextBuffer().drawText("界", 3, 0, ansi.rgbColor(255, 255, 255, 255), null, 0);
+    r.local_echo_editor.?.b_max = 1; // points into continuation cell of first 界
+    r.local_echo_editor.?.a_max = 2; // points into continuation cell of second 界
+    try std.testing.expectEqual(renderer.RenderStatus.rendered, test_renderer.render(true));
+    try std.testing.expect(std.mem.find(u8, test_renderer.memory.lastWrite(), "\x1b]7600;b=0:a=1:w=8:o=ibdme\x1b\\") != null);
+    try std.testing.expect(r.terminal.state.local_echo_hint_live);
+
+    // max_insert_units == 0 drops insert op.
+    r.local_echo_state.has_max_insert = true;
+    r.local_echo_state.max_insert_units = 0;
+    try std.testing.expectEqual(renderer.RenderStatus.rendered, test_renderer.render(false));
+    try std.testing.expect(std.mem.find(u8, test_renderer.memory.lastWrite(), ":o=bdme\x1b\\") != null);
+
+    // Clearing the editor emits off.
+    r.local_echo_editor = null;
+    try std.testing.expectEqual(renderer.RenderStatus.rendered, test_renderer.render(false));
+    try std.testing.expect(std.mem.find(u8, test_renderer.memory.lastWrite(), "\x1b]7600;-\x1b\\") != null);
+    try std.testing.expect(!r.terminal.state.local_echo_hint_live);
+}

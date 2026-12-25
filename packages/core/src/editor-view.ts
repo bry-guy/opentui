@@ -365,6 +365,11 @@ export class EditorView {
     if (this.rules()) this.editBuffer._keepOutside(direction)
   }
 
+  /** @internal True if a lazy extmarks controller has at least one virtual mark. */
+  public _hasVirtualExtmarks(): boolean {
+    return this._extmarksController ? this._extmarksController.getAllVirtual().length > 0 : false
+  }
+
   /** Marks use half-open document cell ranges, counting each newline as one. */
   public get extmarks(): any {
     this.guard()

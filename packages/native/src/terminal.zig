@@ -36,6 +36,7 @@ pub const Capabilities = struct {
     explicit_cursor_positioning: bool = false,
     remote: bool = false,
     program_status: bool = false,
+    local_echo: bool = false,
 };
 
 pub const NotificationProtocol = enum {
@@ -272,6 +273,8 @@ state: struct {
     focus_tracking: bool = false,
     modify_other_keys: bool = false,
     unicode: bool = false,
+    local_echo_enabled: bool = false,
+    local_echo_hint_live: bool = false,
     mouse_pointer: MousePointerStyle = .default,
     cursor: struct {
         row: u16 = 0,
@@ -421,6 +424,9 @@ pub fn queryTerminalSend(self: *Terminal, tty: anytype) !void {
 
     // Inside tmux, graphics replies cannot describe the passthrough endpoint.
     if (!self.skip_graphics_query and !self.isInTmux() and !self.remoteTmuxHint()) try tty.writeAll(ansi.ANSI.kittyGraphicsQuery);
+    self.caps.local_echo = false;
+    self.state.local_echo_hint_live = false;
+    if (self.state.local_echo_enabled) try tty.writeAll(ansi.ANSI.localEchoQuery);
     // Its reply settles the 2026 decision and Sixel; sentinel mode sends it at the end of setup instead.
     if (!self.reply_sentinel) try tty.writeAll(ansi.ANSI.primaryDeviceAttrs);
     // Last: ConEmu holds a write's final `ESC \` and then skips two bytes of the next write, the `ESC [` of `?1049h`.
@@ -707,6 +713,25 @@ fn parseProgramStatusReply(self: *Terminal, response: []const u8) void {
     const payload = response[start .. start + findOscTerminator(response[start..])];
     const first = payload[0 .. std.mem.findScalar(u8, payload, ':') orelse payload.len];
     if (std.mem.eql(u8, std.mem.trim(u8, first, " "), "?")) self.caps.program_status = true;
+}
+
+// A supporting terminal replies `OSC 7600 ; v=1 ST` (optional unknown `key=value` pairs).
+fn parseLocalEchoReply(self: *Terminal, response: []const u8) void {
+    if (!self.state.local_echo_enabled) return;
+    const prefix = "\x1b]7600;";
+    var search_start: usize = 0;
+    while (std.mem.findPos(u8, response, search_start, prefix)) |start| {
+        const body_start = start + prefix.len;
+        const term_len = findOscTerminator(response[body_start..]);
+        const end = body_start + term_len;
+        if (end >= response.len) return;
+        const payload = response[body_start..end];
+        search_start = end + if (response[end] == '\x07') @as(usize, 1) else @as(usize, 2);
+        var pairs = std.mem.splitScalar(u8, payload, ':');
+        while (pairs.next()) |pair| {
+            if (std.mem.eql(u8, pair, "v=1")) self.caps.local_echo = true;
+        }
+    }
 }
 
 pub fn checkEnvironmentOverrides(self: *Terminal) void {
@@ -1374,6 +1399,7 @@ pub fn processCapabilityResponse(self: *Terminal, response: []const u8) void {
     self.parseOsc99NotificationQuery(response);
     self.parseItermCapabilities(response);
     self.parseProgramStatusReply(response);
+    self.parseLocalEchoReply(response);
     const truecolor_reply = self.parseXtgettcap(response);
     self.parseKittyGraphicsResponse(response);
     const device_attributes = self.parseSixelDeviceAttributes(response);

@@ -13,6 +13,15 @@ import {
 } from "../lib/keybinding.internal.js"
 import { StyledText, fg } from "../lib/styled-text.js"
 import type { ExtmarksController } from "../lib/extmarks.js"
+import { nativeConstants } from "../native-abi.generated.js"
+
+export interface LocalEchoPolicy {
+  ops: number
+  maxInsertUnits?: number
+  excluded: string
+}
+
+const utf8Encoder = new TextEncoder()
 
 // A key sequence with a control character is a key that has no binding, not text.
 const unsupportedKeyCharacters = /[\x00-\x1f\x7f-\x9f]/
@@ -429,5 +438,57 @@ export class TextareaRenderable extends EditBufferRenderable {
   /** Mark endpoints count document display cells, including one per newline. */
   public get extmarks(): ExtmarksController {
     return this.editorView.extmarks
+  }
+
+  /** @internal Local echo hint policy for this editor, or null if it should not be hinted. */
+  public _getLocalEchoPolicy(): LocalEchoPolicy | null {
+    if (this.isDestroyed || !this._focused || !this._showCursor || this.hasSelection()) return null
+    if (this.editorView._hasVirtualExtmarks()) return null
+    if (this.traits.suspend === true) {
+      return { ops: nativeConstants.OT_LOCAL_ECHO_OP_INSERT, excluded: "" }
+    }
+    let ops =
+      nativeConstants.OT_LOCAL_ECHO_OP_INSERT |
+      nativeConstants.OT_LOCAL_ECHO_OP_BACKSPACE |
+      nativeConstants.OT_LOCAL_ECHO_OP_DELETE |
+      nativeConstants.OT_LOCAL_ECHO_OP_MOVE |
+      nativeConstants.OT_LOCAL_ECHO_OP_HOME_END
+    const map = this._keyBindingsMap
+    if (map.get("left:0:0:0:0") !== "move-left" || map.get("right:0:0:0:0") !== "move-right") {
+      ops &= ~nativeConstants.OT_LOCAL_ECHO_OP_MOVE
+    }
+    if (map.get("backspace:0:0:0:0") !== "backspace") {
+      ops &= ~nativeConstants.OT_LOCAL_ECHO_OP_BACKSPACE
+    }
+    if (map.get("delete:0:0:0:0") !== "delete") {
+      ops &= ~nativeConstants.OT_LOCAL_ECHO_OP_DELETE
+    }
+    const home = map.get("home:0:0:0:0")
+    const end = map.get("end:0:0:0:0")
+    if (
+      (home !== "buffer-home" && home !== "line-home" && home !== "visual-line-home") ||
+      (end !== "buffer-end" && end !== "line-end" && end !== "visual-line-end")
+    ) {
+      ops &= ~nativeConstants.OT_LOCAL_ECHO_OP_HOME_END
+    }
+    const excluded = new Set<string>()
+    for (const key of map.keys()) {
+      const shift = key.endsWith(":0:1:0:0")
+      if (!shift && !key.endsWith(":0:0:0:0")) continue
+      const name = key.slice(0, key.length - 8)
+      if (name === "space") {
+        if (!shift) excluded.add(" ")
+        continue
+      }
+      if ([...name].length !== 1) continue
+      const cp = name.codePointAt(0)!
+      if (cp < 0x20 || cp === 0x7f) continue
+      excluded.add(shift && cp >= 0x61 && cp <= 0x7a ? name.toUpperCase() : name)
+    }
+    const excludedStr = [...excluded].join("")
+    if (utf8Encoder.encode(excludedStr).byteLength > nativeConstants.OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX) {
+      return null
+    }
+    return { ops, excluded: excludedStr }
   }
 }

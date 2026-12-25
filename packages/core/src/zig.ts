@@ -871,6 +871,8 @@ export interface NativeSessionTerminalOptions {
   synchronizedOutput?: SynchronizedOutput
   /** The output passes through tmux, screen or Zellij on this host. Defaults to false. */
   hostMultiplexer?: boolean
+  /** Caller confirmed stdin and stdout are TTYs with raw input available for OSC 7600 hints. */
+  localEcho?: boolean
 }
 
 /**
@@ -920,6 +922,13 @@ export type NativeSessionControl =
   | { kind: "kitty-keyboard-flags"; flags: number }
   | { kind: "program-status"; status: ProgramStatus }
   | { kind: "program-resume"; token: string; pid: number; time: number; resume: ProgramResume | null }
+  | {
+      kind: "local-echo"
+      enabled: boolean
+      ops: number
+      maxInsertUnits?: number
+      excluded: string
+    }
   | { kind: "query-pixel-resolution" | "query-theme-colors"; sentinel?: boolean }
   | { kind: "restore-modes" | "reset-background" | "end-reply-sentinel" }
 
@@ -1409,6 +1418,33 @@ function programStatusPayload(status: ProgramStatus, encoder: TextEncoder): Uint
     return bytes
   })
   return concatBytes([new Uint8Array(header.buffer), ...parts])
+}
+
+/** Packs one ot_session_local_echo_state record and its excluded UTF-8 bytes. */
+function localEchoPayload(
+  command: Extract<NativeSessionControl, { kind: "local-echo" }>,
+  encoder: TextEncoder,
+): Uint8Array {
+  const layout = nativeLayouts.ot_session_local_echo_state
+  if (typeof command.excluded !== "string") throw new TypeError("Session local echo excluded must be a string")
+  const excluded = command.excluded.length === 0 ? new Uint8Array(0) : encoder.encode(command.excluded)
+  if (excluded.byteLength > nativeConstants.OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX) {
+    throw new RangeError("Session local echo excluded bytes exceed limit")
+  }
+  const buffer = new ArrayBuffer(layout.size)
+  const words = new Uint32Array(buffer)
+  let flags = 0
+  if (toFFIBool(command.enabled, "Session local echo enabled")) flags |= nativeConstants.OT_LOCAL_ECHO_ENABLED
+  if (command.maxInsertUnits !== undefined) flags |= nativeConstants.OT_LOCAL_ECHO_HAS_MAX_INSERT
+  words[layout.fields.flags.offset / 4] = flags
+  words[layout.fields.ops.offset / 4] = toSafeFFIU32Length(command.ops, "Session local echo ops")
+  words[layout.fields.max_insert_units.offset / 4] = toSafeFFIU32Length(
+    command.maxInsertUnits ?? 0,
+    "Session local echo maxInsertUnits",
+  )
+  words[layout.fields.excluded_len.offset / 4] = excluded.byteLength
+  const header = new Uint8Array(buffer)
+  return excluded.byteLength === 0 ? header : concatBytes([header, excluded])
 }
 
 /** Packs one ot_session_program_resume record, its element lengths, and its text. No `resume` is a clear. */
@@ -7114,7 +7150,8 @@ export class FFIRenderLib {
       flag(options.clearOnClose, "clearOnClose", nativeConstants.OT_TERMINAL_CLEAR_ON_CLOSE) |
       (options.replySentinel ? nativeConstants.OT_TERMINAL_REPLY_SENTINEL : 0) |
       SYNCHRONIZED_OUTPUT_FLAGS[synchronizedOutput] |
-      (options.hostMultiplexer ? nativeConstants.OT_TERMINAL_HOST_MULTIPLEXER : 0)
+      (options.hostMultiplexer ? nativeConstants.OT_TERMINAL_HOST_MULTIPLEXER : 0) |
+      (options.localEcho ? nativeConstants.OT_TERMINAL_LOCAL_ECHO : 0)
     const record = createContextRecord(layout)
     record[layout.fields.flags.offset / 4] = flags
     record[layout.fields.kitty_keyboard_flags.offset / 4] = toSafeFFIU32Length(
@@ -7296,6 +7333,10 @@ export class FFIRenderLib {
       case "program-resume":
         record[kind] = nativeConstants.OT_CONTROL_PROGRAM_RESUME
         bytes = programResumePayload(command, this.encoder)
+        break
+      case "local-echo":
+        record[kind] = nativeConstants.OT_CONTROL_LOCAL_ECHO
+        bytes = localEchoPayload(command, this.encoder)
         break
       case "restore-modes":
         record[kind] = nativeConstants.OT_CONTROL_RESTORE_MODES
@@ -7486,6 +7527,7 @@ export class FFIRenderLib {
       explicit_cursor_positioning: flag(nativeConstants.OT_CAP_EXPLICIT_CURSOR_POSITIONING),
       remote: flag(nativeConstants.OT_CAP_REMOTE),
       program_status: flag(nativeConstants.OT_CAP_PROGRAM_STATUS),
+      local_echo: flag(nativeConstants.OT_CAP_LOCAL_ECHO),
       unicode: widthMethodFromCode(output[layout.fields.width_method.offset / 4]),
       multiplexer: (["none", "tmux", "zellij", "screen", "unknown"] as const)[
         output[layout.fields.multiplexer.offset / 4]

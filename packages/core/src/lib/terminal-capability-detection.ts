@@ -67,7 +67,20 @@ export function isCapabilityResponse(sequence: string): boolean {
     return true
   }
 
+  // OSC 7600 local echo hints reply: ESC ] 7600 ; body ST
+  if (isLocalEchoResponse(sequence)) {
+    return true
+  }
+
   return false
+}
+
+/**
+ * Check if a sequence is an OSC 7600 local echo hints response.
+ * Any OSC 7600 response is consumed so it never reaches the application as keys.
+ */
+export function isLocalEchoResponse(sequence: string): boolean {
+  return /\x1b\]7600;[^\x07\x1b]*(?:\x07|\x1b\\)/.test(sequence)
 }
 
 /**

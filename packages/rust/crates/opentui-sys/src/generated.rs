@@ -5,7 +5,7 @@ use core::ffi::c_void;
 
 /// FNV-1a 64-bit hash of the `opentui.h` these declarations were generated from.
 /// The build script rejects native artifacts whose header has a different hash.
-pub const OPENTUI_HEADER_FNV1A64: u64 = 0x1a004de3cfada43a;
+pub const OPENTUI_HEADER_FNV1A64: u64 = 0x284618b1757b200a;
 
 pub type ot_status = i32;
 
@@ -634,6 +634,7 @@ pub const OT_TERMINAL_REPLY_SENTINEL: u32 = 16;
 pub const OT_TERMINAL_SYNC_ALWAYS: u32 = 32;
 pub const OT_TERMINAL_SYNC_NEVER: u32 = 64;
 pub const OT_TERMINAL_HOST_MULTIPLEXER: u32 = 128;
+pub const OT_TERMINAL_LOCAL_ECHO: u32 = 256;
 pub const OT_KITTY_KEYBOARD_DISAMBIGUATE: u32 = 1;
 pub const OT_KITTY_KEYBOARD_EVENT_TYPES: u32 = 2;
 pub const OT_KITTY_KEYBOARD_ALTERNATE_KEYS: u32 = 4;
@@ -653,6 +654,7 @@ pub const OT_CONTROL_PALETTE_QUERY: u32 = 10;
 pub const OT_CONTROL_PROGRAM_STATUS: u32 = 11;
 pub const OT_CONTROL_END_REPLY_SENTINEL: u32 = 12;
 pub const OT_CONTROL_PROGRAM_RESUME: u32 = 13;
+pub const OT_CONTROL_LOCAL_ECHO: u32 = 14;
 pub const OT_CURSOR_POSITION: u32 = 1;
 pub const OT_CURSOR_STYLE: u32 = 2;
 pub const OT_CURSOR_BLINKING: u32 = 4;
@@ -686,7 +688,16 @@ pub const OT_CAP_OSC52: u32 = 8192;
 pub const OT_CAP_NOTIFICATIONS: u32 = 16384;
 pub const OT_CAP_EXPLICIT_CURSOR_POSITIONING: u32 = 32768;
 pub const OT_CAP_REMOTE: u32 = 65536;
+pub const OT_LOCAL_ECHO_ENABLED: u32 = 1;
+pub const OT_LOCAL_ECHO_HAS_MAX_INSERT: u32 = 2;
+pub const OT_LOCAL_ECHO_OP_INSERT: u32 = 1;
+pub const OT_LOCAL_ECHO_OP_BACKSPACE: u32 = 2;
+pub const OT_LOCAL_ECHO_OP_DELETE: u32 = 4;
+pub const OT_LOCAL_ECHO_OP_MOVE: u32 = 8;
+pub const OT_LOCAL_ECHO_OP_HOME_END: u32 = 16;
+pub const OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX: u32 = 256;
 pub const OT_CAP_PROGRAM_STATUS: u32 = 131072;
+pub const OT_CAP_LOCAL_ECHO: u32 = 262144;
 pub const OT_TERMINAL_UNINITIALIZED: u32 = 0;
 pub const OT_TERMINAL_SETTING_UP: u32 = 1;
 pub const OT_TERMINAL_ACTIVE: u32 = 2;
@@ -3910,6 +3921,34 @@ const _: () = {
     assert!(core::mem::offset_of!(ot_session_program_resume, cwd_len) == 20);
     assert!(core::mem::offset_of!(ot_session_program_resume, argc) == 24);
     assert!(core::mem::offset_of!(ot_session_program_resume, reserved) == 28);
+};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ot_session_local_echo_state {
+    pub flags: u32,
+    pub ops: u32,
+    pub max_insert_units: u32,
+    pub excluded_len: u32,
+}
+
+// SAFETY: the record has no padding and only integer or float fields.
+unsafe impl Pod for ot_session_local_echo_state {}
+
+impl Default for ot_session_local_echo_state {
+    fn default() -> Self {
+        // SAFETY: every field is an integer, a float, or an array or record of them; all-zero is valid.
+        unsafe { core::mem::zeroed() }
+    }
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<ot_session_local_echo_state>() == 16);
+    assert!(core::mem::align_of::<ot_session_local_echo_state>() == 4);
+    assert!(core::mem::offset_of!(ot_session_local_echo_state, flags) == 0);
+    assert!(core::mem::offset_of!(ot_session_local_echo_state, ops) == 4);
+    assert!(core::mem::offset_of!(ot_session_local_echo_state, max_insert_units) == 8);
+    assert!(core::mem::offset_of!(ot_session_local_echo_state, excluded_len) == 12);
 };
 
 #[repr(C)]

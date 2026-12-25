@@ -2792,6 +2792,9 @@ ot_status ot_scene_frame_commit(ot_context *, const ot_handle *session,
 #define OT_TERMINAL_SYNC_ALWAYS UINT32_C(32)
 #define OT_TERMINAL_SYNC_NEVER UINT32_C(64)
 #define OT_TERMINAL_HOST_MULTIPLEXER UINT32_C(128)
+/* Caller confirmed stdin and stdout are TTYs with raw input available, so the
+ * session may send OSC 7600 queries and hints once the terminal replies. */
+#define OT_TERMINAL_LOCAL_ECHO UINT32_C(256)
 
 /* flags is a combination of the eight OT_TERMINAL_* option bits above. Other bits
  * must be zero. REPLY_SENTINEL ends setup with DA1 (CSI c), after every other query,
@@ -2835,13 +2838,14 @@ typedef struct ot_session_terminal_options {
 #define OT_CONTROL_PROGRAM_STATUS UINT32_C(11)
 #define OT_CONTROL_END_REPLY_SENTINEL UINT32_C(12)
 #define OT_CONTROL_PROGRAM_RESUME UINT32_C(13)
+#define OT_CONTROL_LOCAL_ECHO UINT32_C(14)
 
 /* argument is 0/1/2 (disabled/drag/motion) for MOUSE, 0..31 for Kitty flags,
  * 0/1 for QUERY_PIXEL_RESOLUTION, QUERY_THEME_COLORS and PALETTE_QUERY (1 appends
  * the DA1 sentinel, after the validated palette queries in the same packet; a
  * tmux-wrapped query's replies trail tmux's own DA1, so it takes 0), and zero
  * otherwise. CAPABILITY_RESPONSE, TITLE, CURSOR, PALETTE_QUERY,
- * PROGRAM_STATUS, and PROGRAM_RESUME accept payload bytes. reserved must be zero. END_REPLY_SENTINEL,
+ * PROGRAM_STATUS, PROGRAM_RESUME, and LOCAL_ECHO accept payload bytes. reserved must be zero. END_REPLY_SENTINEL,
  * accepted in every open phase, turns REPLY_SENTINEL off for good once a DA1
  * reply never came: later Kitty keyboard pushes send no CSI ? u query. */
 typedef struct ot_session_control_options {
@@ -2954,7 +2958,27 @@ typedef struct ot_session_program_resume {
 #define OT_CAP_NOTIFICATIONS UINT32_C(16384)
 #define OT_CAP_EXPLICIT_CURSOR_POSITIONING UINT32_C(32768)
 #define OT_CAP_REMOTE UINT32_C(65536)
+#define OT_LOCAL_ECHO_ENABLED UINT32_C(1)
+#define OT_LOCAL_ECHO_HAS_MAX_INSERT UINT32_C(2)
+#define OT_LOCAL_ECHO_OP_INSERT UINT32_C(1)
+#define OT_LOCAL_ECHO_OP_BACKSPACE UINT32_C(2)
+#define OT_LOCAL_ECHO_OP_DELETE UINT32_C(4)
+#define OT_LOCAL_ECHO_OP_MOVE UINT32_C(8)
+#define OT_LOCAL_ECHO_OP_HOME_END UINT32_C(16)
+#define OT_LOCAL_ECHO_EXCLUDED_BYTES_MAX UINT32_C(256)
+
+/* LOCAL_ECHO payload is one copied ot_session_local_echo_state followed by
+ * excluded_len UTF-8 bytes of printable characters that are not plain inserts
+ * here. Updates renderer state synchronously without emitting output. */
+typedef struct ot_session_local_echo_state {
+    uint32_t flags;
+    uint32_t ops;
+    uint32_t max_insert_units;
+    uint32_t excluded_len;
+} ot_session_local_echo_state;
+
 #define OT_CAP_PROGRAM_STATUS UINT32_C(131072)
+#define OT_CAP_LOCAL_ECHO UINT32_C(262144)
 
 /* Initialize struct_size and abi_version. All other fields are copied output.
  * width_method is 0=wcwidth, 1=unicode, 2=no_zwj, 3=unicode_wide.

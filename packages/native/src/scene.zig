@@ -2029,7 +2029,7 @@ pub const Scene = struct {
     /// Paints the frame, keeps the presented frame's cells, or diffs only the damaged rows.
     fn paintPlanned(self: *Scene, owner: *Context, cli: *renderer.CliRenderer, recording: ?[]const u8, refresh_views: bool) !FrameRequest {
         const options = self.attempt.?.options;
-        const damage, const cursor = try self.planPaint(owner, cli, options, recording, refresh_views);
+        const damage, const cursor, const cursor_self_hook = try self.planPaint(owner, cli, options, recording, refresh_views);
         const verify = damage != .all and self.verifiesRetained();
         // Next still holds the presented frame, unless a lease may have written current.
         if (verify and !cli.current_written) try self.verifyRows(cli.getNextBuffer(), cli.getCurrentBuffer(), false);
@@ -2042,7 +2042,7 @@ pub const Scene = struct {
             if (verify) try self.verifyRepaint(owner, cli, options, recording, refresh_views);
         }
         // The focused editor among the members owns the cursor, wherever it paints.
-        self.maintainCursor(cli, cursor);
+        self.maintainCursor(cli, cursor, cursor_self_hook);
         return self.finishPaint(cli, damage);
     }
 
@@ -2546,6 +2546,7 @@ pub const Scene = struct {
     }
 
     fn releaseEditorCursor(self: *Scene, cli: *renderer.CliRenderer) void {
+        cli.local_echo_editor = null;
         if (!self.editor_cursor_owned) return;
         if (builtin.is_test) self.test_cursor_steps += 1;
         cli.terminal.setCursorPosition(1, 1, false);
@@ -2666,7 +2667,7 @@ pub const Scene = struct {
 
     /// Records the frame's members and decides which rows can differ from the presented frame.
     /// Also returns the focused editor member, which owns the cursor wherever it paints.
-    fn planPaint(self: *Scene, owner: *Context, cli: *renderer.CliRenderer, options: FrameOptions, recording: ?[]const u8, refresh_views: bool) !struct { Damage, ?Work } {
+    fn planPaint(self: *Scene, owner: *Context, cli: *renderer.CliRenderer, options: FrameOptions, recording: ?[]const u8, refresh_views: bool) !struct { Damage, ?Work, bool } {
         const objects = &owner.objects;
         const frame_id = self.attempt.?.frame_id;
         var reasons = self.fullPathReasons(cli, options);
@@ -2679,13 +2680,17 @@ pub const Scene = struct {
         self.damage.unsetAll();
         var matched: usize = 0;
         var cursor: ?Work = null;
+        var cursor_self_hook = false;
         // Rows of every member whose inputs changed, before and after, and of every member that left.
         // A scroll node's record covers its bars: their inputs change its paint epoch.
         if (recording) |bytes| {
             var list: PaintList = .{ .scene = self, .objects = objects, .recording = bytes, .refresh_views = refresh_views };
             while (list.next()) |item| {
                 const entry, const phases = item;
-                if (self.focusedEditor(entry.node.scene_node.?)) cursor = entry;
+                if (self.focusedEditor(entry.node.scene_node.?)) {
+                    cursor = entry;
+                    cursor_self_hook = phases.hooks & api.OT_SCENE_HOOK_RENDER_SELF != 0;
+                }
                 if (!entry.bars) matched += self.record(owner, cli, entry, phases, &reasons);
             }
         } else for (self.members.items) |entry| {
@@ -2696,7 +2701,7 @@ pub const Scene = struct {
             if (!entry.bars) matched += self.record(owner, cli, entry, .{}, &reasons);
         }
         self.frame_work.full_path_reasons |= reasons;
-        if (reasons != 0) return .{ .all, cursor };
+        if (reasons != 0) return .{ .all, cursor, cursor_self_hook };
         // Each member matches at most one presented record, so a full match means none left.
         std.debug.assert(matched <= self.presented_records.items.len);
         const departed: []const Record = if (matched == self.presented_records.items.len) &.{} else self.presented_records.items;
@@ -2710,7 +2715,7 @@ pub const Scene = struct {
         const rows = self.damage.count();
         self.frame_work.damage_rows = @intCast(rows);
         self.planBands();
-        return .{ if (rows == 0) .none else .rows, cursor };
+        return .{ if (rows == 0) .none else .rows, cursor, cursor_self_hook };
     }
 
     /// Bands are the runs of damaged rows; runs one row apart merge, and the last band takes
@@ -3305,7 +3310,7 @@ pub const Scene = struct {
 
     /// Once per painted frame: place the cursor for the focused editor member, or release it.
     /// The cursor follows the editor even when a host hook replaces its body.
-    fn maintainCursor(self: *Scene, cli: *renderer.CliRenderer, focused: ?Work) void {
+    fn maintainCursor(self: *Scene, cli: *renderer.CliRenderer, focused: ?Work, self_hook: bool) void {
         const entry = focused orelse return self.releaseEditorCursor(cli);
         if (builtin.is_test) self.test_cursor_steps += 1;
         const node = entry.node.scene_node.?;
@@ -3324,6 +3329,126 @@ pub const Scene = struct {
         cli.terminal.setCursorStyle(@fromBackingInt(@intCast(node.control.editor.style)), node.control.editor.blinking);
         cli.terminal.setCursorColor(node.control.editor.color);
         self.editor_cursor_owned = true;
+        cli.local_echo_editor = computeLocalEchoEditor(cli, entry, cursor, self_hook);
+    }
+
+    fn computeLocalEchoEditor(
+        cli: *const renderer.CliRenderer,
+        entry: Work,
+        cursor: @import("editor-view.zig").VisualCursor,
+        self_hook: bool,
+    ) ?renderer.LocalEchoEditor {
+        if (self_hook or entry.opacity < 1.0) return null;
+        const node = entry.node.scene_node.?;
+        const view = node.editor.?.view;
+        if (view.getSelection() != null) return null;
+        if (view.getTextAlign() != .left) return null;
+        const layout = cellLayout(entry.layout);
+        const layout_width = cellSize(layout.width);
+        if (layout_width == 0 or cellSize(layout.height) == 0) return null;
+        if (cursor.visual_col >= layout_width) return null;
+        const tbv = view.getTextBufferView();
+        const vp = tbv.getViewport() orelse return null;
+        if (vp.width == 0 or vp.height == 0) return null;
+        const layout_left: i64 = @intFromFloat(layout.screenX);
+        const layout_right: i64 = layout_left + @as(i64, @intFromFloat(layout.width));
+        const clip_left: i64 = entry.clip.x;
+        const clip_right: i64 = clip_left + entry.clip.width;
+        const field_left_i = @max(layout_left, clip_left);
+        const field_right_i = @min(layout_right, clip_right);
+        const caret_x_i = layout_left + cursor.visual_col;
+        const caret_y_i: i64 = @as(i64, @intFromFloat(layout.screenY)) + cursor.visual_row;
+        if (caret_y_i < entry.clip.y or caret_y_i >= entry.clip.y + @as(i64, entry.clip.height)) return null;
+        if (caret_y_i < 0 or caret_y_i >= cli.height) return null;
+        if (field_left_i < 0 or field_right_i > cli.width or field_right_i <= field_left_i) return null;
+        if (caret_x_i < field_left_i or caret_x_i >= field_right_i) return null;
+        const caret_x: u32 = @intCast(caret_x_i);
+        const caret_y: u32 = @intCast(caret_y_i);
+        const field_left: u32 = @intCast(field_left_i);
+        const field_right: u32 = @intCast(field_right_i);
+        const defaults = view.edit_buffer.getTextBuffer().defaults();
+        const fg = defaults.fg orelse ansi.rgbColor(255, 255, 255, 255);
+        const bg = defaults.bg orelse ansi.rgbColor(0, 0, 0, 0);
+        const attributes = defaults.attributes orelse 0;
+        if (view.placeholder_active) {
+            return .{
+                .cursor_x = caret_x,
+                .cursor_y = caret_y,
+                .field_left = field_left,
+                .field_right = field_right,
+                .b_max = 0,
+                .a_max = 0,
+                .allow_home_end = false,
+                .fg = fg,
+                .bg = bg,
+                .attributes = attributes,
+            };
+        }
+        const all_vlines = tbv.virtual_lines.items;
+        const abs_vrow = vp.y + cursor.visual_row;
+        if (abs_vrow >= all_vlines.len) return null;
+        const vline = &all_vlines[abs_vrow];
+        if (vline.is_truncated) return null;
+        if (abs_vrow + 1 < all_vlines.len and all_vlines[abs_vrow + 1].source_line == vline.source_line) return null;
+        // Tabs and control-character notations span multiple cells or erase as a unit.
+        const tb = view.getTextBuffer();
+        const mem = tb.memRegistry();
+        // The first word of a wrapped row moves up if it gets shorter.
+        const wrapped = tbv.wrap_mode == .word and abs_vrow > 0 and all_vlines[abs_vrow - 1].source_line == vline.source_line;
+        var first_word: u32 = 0;
+        var word_continues = wrapped;
+        for (vline.chunks.items) |vchunk| {
+            const bytes = vchunk.chunk.getBytes(mem);
+            const start = vchunk.byte_start_in_chunk;
+            const end = start + vchunk.byte_len;
+            if (end > bytes.len) return null;
+            var i = start;
+            while (i < end) : (i += 1) {
+                const ch = bytes[i];
+                if (ch < 0x20 or ch == 0x7f) return null;
+                if (ch == 0xc2 and i + 1 < end and bytes[i + 1] >= 0x80 and bytes[i + 1] <= 0x9f) return null;
+            }
+            if (word_continues) {
+                const text = bytes[start..end];
+                const space = std.mem.indexOfScalar(u8, text, ' ');
+                first_word += utf8.calculateTextWidth(text[0 .. space orelse text.len], tb.tabWidth(), tb.controlDisplay(), false, tb.widthMethod());
+                word_continues = space == null;
+            }
+        }
+        const visible_end = if (tbv.wrap_mode == .none) vline.width_cols -| vp.x else vline.width_cols;
+        if (cursor.visual_col > visible_end) return null;
+        if (tbv.wrap_mode == .none and visible_end > field_right - field_left) return null;
+        // A character typed there may belong to the word on the row above, and bring it down.
+        if (wrapped and cursor.visual_col == 0) return null;
+        const a_raw = visible_end - cursor.visual_col;
+        const in_first_word = wrapped and cursor.visual_col <= first_word;
+        var b_max: u32 = if (in_first_word) cursor.visual_col else cursor.visual_col - first_word;
+        var w_max: u32 = std.math.maxInt(u32);
+        var allow_move = true;
+        if (tbv.wrap_mode == .none) {
+            const margin = view.marginColumns(vp.width);
+            const advance = (vp.width -| margin -| 1) -| cursor.visual_col; // before the text scrolls
+            allow_move = a_raw <= advance;
+            w_max = if (allow_move) advance + 1 else a_raw + advance + 1;
+            if (vp.x > 0) b_max = @min(b_max, cursor.visual_col -| margin);
+        }
+        const allow_home_end = all_vlines.len == 1 and vp.x == 0 and field_left_i == layout_left and vline.width_cols <= (field_right - field_left);
+        return .{
+            .cursor_x = caret_x,
+            .cursor_y = caret_y,
+            .field_left = field_left,
+            .field_right = field_right,
+            .b_max = @min(b_max, caret_x - field_left),
+            .w_max = w_max,
+            .allow_move = allow_move,
+            .in_first_word = in_first_word,
+            .splits_first_word = wrapped and cursor.visual_col < first_word,
+            .a_max = @min(a_raw, field_right - caret_x),
+            .allow_home_end = allow_home_end,
+            .fg = fg,
+            .bg = bg,
+            .attributes = attributes,
+        };
     }
 
     fn paintControl(target: *buffer.OptimizedBuffer, kind: u32, control: Control, paint: Paint, layout: Layout, clip: buffer.ClipRect, focused: bool) !void {

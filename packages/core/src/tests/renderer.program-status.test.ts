@@ -6,6 +6,8 @@ import { createTestRenderer, type TestRenderer } from "../testing/test-renderer.
 import { RecordingWriteStream } from "../testing/test-streams.js"
 import type { ProgramStatus } from "../types.js"
 import { NativeError } from "../zig.js"
+import { InputRenderable } from "../renderables/Input.js"
+import { TextareaRenderable } from "../renderables/Textarea.js"
 
 let renderer: TestRenderer | null = null
 
@@ -204,5 +206,85 @@ describe("renderer program status", () => {
     expect(renderer.capabilities?.program_status).toBe(true)
     expect(capabilities).toBe(1)
     expect(keys).toEqual([])
+  })
+})
+
+describe("renderer local echo", () => {
+  test("stays silent without TTY or reply and hints focused Input/Textarea after v=1", async () => {
+    const nonTty = await setup()
+    expect(nonTty.stdout.text()).not.toContain("\x1b]7600;")
+    nonTty.renderer.destroy()
+    await nonTty.renderer.closed.catch(() => {})
+
+    const stdout = new RecordingWriteStream(20, 4)
+    ;(stdout as unknown as { isTTY: boolean }).isTTY = true
+    const created = await createTestRenderer({
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      bufferedOutput: "stdout",
+      remote: true,
+      forwardEnvKeys: [],
+    })
+    renderer = created.renderer
+    const { renderOnce } = created
+    const fakeStdin = renderer.stdin as unknown as { isTTY?: boolean; setRawMode?: (mode: boolean) => void }
+    fakeStdin.isTTY = true
+    fakeStdin.setRawMode = () => {}
+
+    const input = new InputRenderable(renderer, {
+      width: 10,
+      maxLength: 5,
+      keyBindings: [{ name: "/", action: "submit" }],
+    })
+    renderer.root.add(input)
+    input.focus()
+    await renderer.setupTerminal()
+    await renderOnce()
+    expect(stdout.text()).toContain("\x1b]7600;?\x1b\\")
+    expect(stdout.text()).not.toContain("\x1b]7600;b=")
+
+    const keys: string[] = []
+    renderer.keyInput.on("keypress", (key) => keys.push(key.sequence))
+    stdout.clear()
+    renderer.stdin.emit("data", Buffer.from("\x1b]7600;v=1\x1b\\"))
+    expect(keys).toEqual([])
+    expect(renderer.capabilities?.local_echo).toBe(true)
+    await renderOnce()
+    expect(stdout.text()).toContain("\x1b]7600;b=0:a=0:w=6:o=ibdme:x=Lw==\x1b\\")
+
+    stdout.clear()
+    renderer.stdin.emit("data", Buffer.from("ab"))
+    await renderOnce()
+    expect(stdout.text()).toContain("\x1b]7600;b=2:a=0:w=4:o=ibdme:x=Lw==\x1b\\")
+
+    // Blur turns hints off.
+    stdout.clear()
+    input.blur()
+    await renderOnce()
+    expect(stdout.text()).toContain("\x1b]7600;-\x1b\\")
+
+    // Textarea with suspend trait allows only insert and omits excluded bindings.
+    const textarea = new TextareaRenderable(renderer, {
+      width: 10,
+      height: 1,
+      keyBindings: [{ name: "!", action: "submit" }],
+    })
+    textarea.traits.suspend = true
+    renderer.root.add(textarea)
+    textarea.focus()
+    stdout.clear()
+    await renderOnce()
+    expect(stdout.text()).toContain(":o=i\x1b\\")
+
+    // Suspend turns hints off; resume re-asks and stays silent until a fresh v=1 reply.
+    stdout.clear()
+    await renderer.suspend()
+    expect(stdout.text()).toContain("\x1b]7600;-\x1b\\")
+    stdout.clear()
+    await renderer.resume()
+    expect(stdout.text()).toContain("\x1b]7600;?\x1b\\")
+    expect(renderer.capabilities?.local_echo).toBe(false)
+    stdout.clear()
+    await renderOnce()
+    expect(stdout.text()).not.toContain("\x1b]7600;")
   })
 })

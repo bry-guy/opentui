@@ -68,6 +68,7 @@ import { measureEditText } from "./edit-buffer.js"
 import {
   isCapabilityResponse,
   isExplicitWidthReport,
+  isLocalEchoResponse,
   isPixelResolutionResponse,
   parsePixelResolution,
 } from "./lib/terminal-capability-detection.js"
@@ -1228,6 +1229,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
   private _resolution: PixelResolution | null = null
   private _keyHandler: InternalKeyHandler
   private stdinParser: NativeStdinParser | null = null
+  private localEchoEnabled = false
   private readonly oscSubscribers = new Set<(sequence: string) => void>()
   private hasLoggedStdinParserError = false
 
@@ -3591,6 +3593,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     this.pendingSplitStartupCursorSeed =
       this._screenMode === "split-footer" && this._externalOutputMode === "capture-stdout"
     this.startupCursorReportPending = true
+    this.localEchoEnabled = Boolean(this.stdin.isTTY && this.stdout.isTTY && this.stdin.setRawMode)
     // The startup batch asks OSC 11; after its DA1 reply a theme wait has its answer.
     const startup = this.admitReplyBatch("startup", () => this.replySentinel && this.themeModeState.resolveWaiters())
     try {
@@ -3605,6 +3608,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
           synchronizedOutput: this.synchronizedOutput,
           // Only process stdout passes through a multiplexer on this host; forwarded and client env never count.
           hostMultiplexer: this._usesProcessStdout && !!(process.env.TMUX || process.env.STY || process.env.ZELLIJ),
+          localEcho: this.localEchoEnabled,
         }),
         () => {
           if (this._isDestroyed) return
@@ -3927,7 +3931,9 @@ export class CliRenderer extends EventEmitter implements RenderContext {
       // Resume's Kitty keyboard push asks `CSI ? u`; its reply answers that push's query.
       if (
         event.type === "response" &&
-        (isPixelResolutionResponse(event.sequence) || KITTY_KEYBOARD_REPLY.test(event.sequence))
+        (isPixelResolutionResponse(event.sequence) ||
+          KITTY_KEYBOARD_REPLY.test(event.sequence) ||
+          isLocalEchoResponse(event.sequence))
       ) {
         this.dispatchSequenceHandlers(event.sequence)
       }
@@ -5054,6 +5060,7 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     const resumed = this.trackNativeTerminalTransition(this.nativeSession.resume(), () => {
       if (this._isDestroyed) return
       if (this.pendingSplitFooterTransition) this.setPendingSplitFooterTransition(this.pendingSplitFooterTransition)
+      this._capabilities = this.nativeSession.getCapabilities()
       this.finishResume()
     }).then(() => {
       if (
@@ -5660,8 +5667,34 @@ export class CliRenderer extends EventEmitter implements RenderContext {
     return true
   }
 
+  private syncLocalEchoState(): void {
+    if (
+      !this.localEchoEnabled ||
+      !this._terminalIsSetup ||
+      this._isDestroyed ||
+      this._controlState === RendererControlState.EXPLICIT_SUSPENDED ||
+      !this.capabilities?.local_echo
+    ) {
+      return
+    }
+    const editor = this.currentFocusedEditor as
+      | (typeof this.currentFocusedEditor & {
+          _getLocalEchoPolicy?: () => { ops: number; maxInsertUnits?: number; excluded: string } | null
+        })
+      | null
+    const policy = editor && typeof editor._getLocalEchoPolicy === "function" ? editor._getLocalEchoPolicy() : null
+    this.nativeSession.control({
+      kind: "local-echo",
+      enabled: policy !== null,
+      ops: policy?.ops ?? 0,
+      maxInsertUnits: policy?.maxInsertUnits,
+      excluded: policy?.excluded ?? "",
+    })
+  }
+
   private async presentNativeScene(): Promise<"rendered" | "retryable-skip" | "failed" | "dropped" | "blocked"> {
     if (this.isSplitCursorSeedFrameBlocked()) return "blocked"
+    this.syncLocalEchoState()
     // A row a post-process hook wrote after paint goes out with this frame too.
     if (this.stdoutRow) this.captureStdout("", false)
     const commits =

@@ -38,6 +38,40 @@ pub const SplitSnapshot = struct {
     trailing_newline: bool = true,
 };
 
+pub const local_echo_excluded_bytes_max = 256;
+pub const local_echo_hint_bytes_max = 512;
+/// ASCII characters after which word wrap may break a line, see utf8.zig.
+const local_echo_break_chars = " -/\\.,;:!?()[]{}";
+
+pub const LocalEchoState = struct {
+    enabled: bool = false,
+    has_max_insert: bool = false,
+    ops: u32 = 0,
+    max_insert_units: u32 = 0,
+    excluded_len: u32 = 0,
+    excluded: [local_echo_excluded_bytes_max]u8 = undefined,
+};
+
+pub const LocalEchoEditor = struct {
+    cursor_x: u32,
+    cursor_y: u32,
+    field_left: u32,
+    field_right: u32,
+    b_max: u32,
+    a_max: u32,
+    /// Limits typing where the text would scroll sideways.
+    w_max: u32 = std.math.maxInt(u32),
+    allow_move: bool = true,
+    /// In the first word of a wrapped row, or at its end: no erasing.
+    in_first_word: bool = false,
+    /// Inside that word: no characters that allow a break.
+    splits_first_word: bool = false,
+    allow_home_end: bool,
+    fg: RGBA,
+    bg: RGBA,
+    attributes: u32,
+};
+
 pub const SplitRender = struct {
     snapshots: []const SplitSnapshot,
     pinned_render_offset: u32,
@@ -440,6 +474,10 @@ pub const CliRenderer = struct {
     lastCursorVisible: ?bool = null,
     lastMousePointerStyle: Terminal.MousePointerStyle = .default,
     mousePointerStateValid: bool = true,
+    local_echo_state: LocalEchoState = .{},
+    local_echo_editor: ?LocalEchoEditor = null,
+    last_local_echo_hint: [local_echo_hint_bytes_max]u8 = undefined,
+    last_local_echo_hint_len: usize = 0,
     palette_rgba: [256]RGBA,
     default_fg_rgba: RGBA,
     default_bg_rgba: RGBA,
@@ -736,6 +774,9 @@ pub const CliRenderer = struct {
 
         const cursor = self.terminal.getCursorPosition();
         self.terminal.setCursorPosition(@min(cursor.x, width), @min(cursor.y, height), cursor.visible);
+        self.local_echo_editor = null;
+        self.terminal.state.local_echo_hint_live = false;
+        self.last_local_echo_hint_len = 0;
     }
 
     pub fn setBackgroundColor(self: *CliRenderer, rgba: RGBA) void {
@@ -1022,6 +1063,7 @@ pub const CliRenderer = struct {
         const now = std.Io.Clock.now(.awake, self.io).toMicroseconds();
         const start_split_state = self.splitFrameState();
         const previous_stats = self.renderStats;
+        const prev_local_echo_live = self.terminal.state.local_echo_hint_live;
         self.imageRenderFailed = false;
 
         // Batch small ANSI fragments before backend admission without retaining bytes between frames.
@@ -1041,6 +1083,7 @@ pub const CliRenderer = struct {
             else
                 self.clampSplitSurfaceOffset(previous_offset, options.pinned_render_offset);
             redraw_footer = redraw_footer or previous_offset != self.renderOffset;
+            if (previous_offset != self.renderOffset) self.last_local_echo_hint_len = 0;
             if (options.snapshots.len != 0) {
                 self.beginRenderFrame(writer);
                 frame_started = true;
@@ -1084,6 +1127,8 @@ pub const CliRenderer = struct {
                 if (holds and full) self.dropped_content = .{ .hash = frameContentHash(self.currentRenderBuffer), .bytes = self.dropped_frame_bytes };
             }
             self.renderStats = previous_stats;
+            self.terminal.state.local_echo_hint_live = prev_local_echo_live;
+            self.last_local_echo_hint_len = 0;
             self.rollbackSplitFrame(start_split_state);
             return self.finishUnpublishedFrame(status);
         }
@@ -2727,6 +2772,7 @@ pub const CliRenderer = struct {
         // Rows outside a scene draft's damage equal the presented frame (retained paint).
         const damage = if (clears_pending or has_image_state or tainted or current_written) null else self.scene_damage;
         std.debug.assert(damage == null or damage.?.bit_length == self.height);
+        var caret_row_dirty = false;
 
         for (0..self.height) |uy| {
             const y = @as(u32, @intCast(uy));
@@ -2917,6 +2963,11 @@ pub const CliRenderer = struct {
             }
             // A new run sets colors but only turns attributes on, so close an attributed run here.
             if (runLength > 0 and ansi.TextAttributes.getBaseAttributes(currentAttributes.?) != 0) writer.writeAll(ansi.ANSI.reset) catch {};
+            if (cellsUpdated != cells_updated_before_row) {
+                if (self.local_echo_editor) |ed| {
+                    if (y == ed.cursor_y) caret_row_dirty = true;
+                }
+            }
             if (cellsUpdated - cells_updated_before_row == self.width) use_row_equality = false;
         }
 
@@ -3015,6 +3066,7 @@ pub const CliRenderer = struct {
         const cursorPos = self.terminal.getCursorPosition();
         const cursorStyle = self.terminal.getCursorStyle();
         const cursorColor = self.terminal.getCursorColor();
+        var cursor_restored = false;
 
         if (cursorPos.visible) {
             var cursorStyleCode: []const u8 = undefined;
@@ -3059,6 +3111,7 @@ pub const CliRenderer = struct {
             // state (position + visibility). If frame is otherwise empty, only emit
             // cursor sequences when some cursor property actually changed.
             const needsCursorRestore = frame_started or styleChanged or colorChanged or positionChanged or visibilityChanged;
+            cursor_restored = needsCursorRestore;
 
             if (needsCursorRestore) {
                 if (!frame_started) {
@@ -3106,6 +3159,8 @@ pub const CliRenderer = struct {
             self.mousePointerStateValid = true;
         }
 
+        self.writeLocalEchoHint(writer, &frame_started, cursorPos.visible, caret_row_dirty, cursor_restored);
+
         // Only close sync if we opened it. This keeps true no-op frames empty.
         if (frame_started and self.synchronizedOutput()) {
             writer.writeAll(ansi.ANSI.syncReset) catch {};
@@ -3138,6 +3193,146 @@ pub const CliRenderer = struct {
         if (self.next_scene_retained) return;
         self.nextRenderBuffer.clear(self.backgroundColor, null);
         self.encode_work.cells_cleared += @as(u64, self.width) * self.height;
+    }
+
+    fn writeLocalEchoOff(self: *CliRenderer, writer: anytype, frame_started: *bool) void {
+        if (!self.terminal.state.local_echo_hint_live) return;
+        if (!frame_started.*) {
+            self.beginRenderFrame(writer);
+            frame_started.* = true;
+        }
+        writer.writeAll(ansi.ANSI.localEchoOff) catch {};
+        self.terminal.state.local_echo_hint_live = false;
+        self.last_local_echo_hint_len = 0;
+    }
+
+    fn writeLocalEchoHint(
+        self: *CliRenderer,
+        writer: anytype,
+        frame_started: *bool,
+        cursor_visible: bool,
+        caret_row_dirty: bool,
+        cursor_restored: bool,
+    ) void {
+        if (!self.terminal.state.local_echo_enabled or !self.terminal.caps.local_echo or !self.local_echo_state.enabled or !cursor_visible) {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        }
+        const ed = self.local_echo_editor orelse {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        };
+        const cursor = self.terminal.getCursorPosition();
+        if (ed.cursor_y >= self.height or ed.cursor_x >= self.width or ed.field_right <= ed.cursor_x or
+            ed.field_right > self.width or ed.cursor_x < ed.field_left or
+            cursor.x != ed.cursor_x + 1 or cursor.y != ed.cursor_y + 1)
+        {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        }
+        if (self.nextRenderBuffer.get(ed.cursor_x, ed.cursor_y)) |cell| {
+            if (gp.isContinuationChar(cell.char)) {
+                self.writeLocalEchoOff(writer, frame_started);
+                return;
+            }
+        }
+        var b = @min(ed.b_max, ed.cursor_x - ed.field_left);
+        var a = @min(ed.a_max, ed.field_right - ed.cursor_x);
+        var w = @min(ed.w_max, ed.field_right - ed.cursor_x);
+        // Shrink b/a so neither boundary splits a double-width character.
+        while (b > 0) {
+            const cell = self.nextRenderBuffer.get(ed.cursor_x - b, ed.cursor_y) orelse break;
+            if (!gp.isContinuationChar(cell.char)) break;
+            b -= 1;
+        }
+        while (a > 0 and ed.cursor_x + a < self.width) {
+            const cell = self.nextRenderBuffer.get(ed.cursor_x + a, ed.cursor_y) orelse break;
+            if (!gp.isContinuationChar(cell.char)) break;
+            a -= 1;
+        }
+        var ops = self.local_echo_state.ops & 31;
+        if (!ed.allow_home_end) ops &= ~@as(u32, 16);
+        if (!ed.allow_move) ops &= ~@as(u32, 8 | 16);
+        if (ed.in_first_word) ops &= ~@as(u32, 2 | 4);
+        if (self.local_echo_state.has_max_insert) {
+            if (self.local_echo_state.max_insert_units == 0) {
+                ops &= ~@as(u32, 1);
+            } else {
+                w = @min(w, a +| self.local_echo_state.max_insert_units +| 1);
+            }
+        }
+        if (ops == 0 or w == 0) {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        }
+        var ops_buf: [5]u8 = undefined;
+        var ops_len: usize = 0;
+        if (ops & 1 != 0) { ops_buf[ops_len] = 'i'; ops_len += 1; }
+        if (ops & 2 != 0) { ops_buf[ops_len] = 'b'; ops_len += 1; }
+        if (ops & 4 != 0) { ops_buf[ops_len] = 'd'; ops_len += 1; }
+        if (ops & 8 != 0) { ops_buf[ops_len] = 'm'; ops_len += 1; }
+        if (ops & 16 != 0) { ops_buf[ops_len] = 'e'; ops_len += 1; }
+        const ops_str = ops_buf[0..ops_len];
+
+        var hint_buf: [local_echo_hint_bytes_max]u8 = undefined;
+        var hint_writer: std.Io.Writer = .fixed(&hint_buf);
+        hint_writer.writeAll("\x1b]7600;") catch {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        };
+        hint_writer.print("b={d}:a={d}:w={d}", .{ b, a, w }) catch {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        };
+        if (!std.mem.eql(u8, ops_str, "ibm")) {
+            hint_writer.print(":o={s}", .{ops_str}) catch {
+                self.writeLocalEchoOff(writer, frame_started);
+                return;
+            };
+        }
+        const breaks = if (ed.splits_first_word) local_echo_break_chars else "";
+        const excluded_len = self.local_echo_state.excluded_len + breaks.len;
+        if (excluded_len > 0) {
+            var excluded: [local_echo_excluded_bytes_max + local_echo_break_chars.len]u8 = undefined;
+            @memcpy(excluded[0..self.local_echo_state.excluded_len], self.local_echo_state.excluded[0..self.local_echo_state.excluded_len]);
+            @memcpy(excluded[self.local_echo_state.excluded_len..excluded_len], breaks);
+            var b64_buf: [std.base64.standard.Encoder.calcSize(excluded.len)]u8 = undefined;
+            const encoded = std.base64.standard.Encoder.encode(&b64_buf, excluded[0..excluded_len]);
+            hint_writer.print(":x={s}", .{encoded}) catch {
+                self.writeLocalEchoOff(writer, frame_started);
+                return;
+            };
+        }
+        hint_writer.writeAll("\x1b\\") catch {
+            self.writeLocalEchoOff(writer, frame_started);
+            return;
+        };
+        const hint = hint_writer.buffered();
+        const same = self.terminal.state.local_echo_hint_live and
+            std.mem.eql(u8, self.last_local_echo_hint[0..self.last_local_echo_hint_len], hint);
+        if (same and !caret_row_dirty and !cursor_restored) return;
+
+        if (!frame_started.*) {
+            self.beginRenderFrame(writer);
+            frame_started.* = true;
+            ansi.ANSI.moveToOutput(writer, ed.cursor_x + 1, ed.cursor_y + 1 + self.renderOffset) catch {};
+            writer.writeAll(ansi.ANSI.showCursor) catch {};
+        }
+        if (b == 0) {
+            writer.writeAll(ansi.ANSI.reset) catch {};
+            var bg = ed.bg;
+            if (ansi.intent(bg) != .default and ansi.alpha(bg) == 0) {
+                if (self.nextRenderBuffer.get(ed.cursor_x, ed.cursor_y)) |cell| bg = cell.bg;
+            }
+            self.emitColor(writer, ed.fg, false);
+            self.emitColor(writer, bg, true);
+            ansi.TextAttributes.applyAttributesOutputWriter(writer, ed.attributes & ansi.TextAttributes.ATTRIBUTE_BASE_MASK) catch {};
+        }
+        writer.writeAll(hint) catch {};
+        if (b == 0) writer.writeAll(ansi.ANSI.reset) catch {};
+        @memcpy(self.last_local_echo_hint[0..hint.len], hint);
+        self.last_local_echo_hint_len = hint.len;
+        self.terminal.state.local_echo_hint_live = true;
     }
 
     pub fn setDebugOverlay(self: *CliRenderer, enabled: bool, corner: DebugOverlayCorner) void {
